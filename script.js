@@ -1,4 +1,13 @@
 const FIREBASE_SDK_BASE = "https://www.gstatic.com/firebasejs/10.8.0";
+const PUBLIC_FIREBASE_CONFIG = {
+  projectId: "gen-lang-client-0050429980",
+  appId: "1:430392829983:web:55c08652b088f4f0d18d2a",
+  apiKey: "AIzaSyCVj0rHsze4z6hFK6w-xdocbRbytUbKQP8",
+  authDomain: "gen-lang-client-0050429980.firebaseapp.com",
+  firestoreDatabaseId: "ai-studio-business-d3116d84-5b83-4553-9b41-ce75173d8ffe",
+  storageBucket: "gen-lang-client-0050429980.firebasestorage.app",
+  messagingSenderId: "430392829983"
+};
 const OperationType = {
   CREATE: "create",
   UPDATE: "update",
@@ -11,7 +20,7 @@ const OperationType = {
 let firebaseConfig = {};
 let app = null, auth = null, db = null, storage = null, provider = null;
 let fbCollection = null, fbAddDoc = null, fbDoc = null, fbDeleteDoc = null, fbUpdateDoc = null, fbOnSnapshot = null, fbQuery = null, fbWhere = null, fbGetDocs = null, fbWriteBatch = null, fbGetDocFromServer = null;
-let signInWithPopup = null, signInWithRedirect = null, getRedirectResult = null, signOut = null;
+let signInWithPopup = null, signInWithRedirect = null, getRedirectResult = null, signOut = null, fbCreateUserWithEmailAndPassword = null, fbSignInWithEmailAndPassword = null, fbUpdateProfile = null;
 let ref = null, uploadBytesResumable = null, getDownloadURL = null, deleteObject = null;
 
 function handleFirestoreError(error, operationType, path) {
@@ -52,6 +61,15 @@ async function initFirebaseSdk() {
       .catch(() => ({}))
       .finally(() => clearTimeout(timer));
 
+    if (!firebaseConfig || !firebaseConfig.apiKey) {
+      firebaseConfig = await fetch("./firebase-applet-config.json")
+        .then(r => (r.ok ? r.json() : {}))
+        .catch(() => ({}));
+    }
+    if (!firebaseConfig || !firebaseConfig.apiKey) {
+      firebaseConfig = { ...PUBLIC_FIREBASE_CONFIG };
+    }
+
     if (firebaseConfig.apiKey) {
       const sdkTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error("Firebase SDK load timeout")), 10000));
       const [appMod, authMod, fsMod, stMod] = await Promise.race([
@@ -68,6 +86,9 @@ async function initFirebaseSdk() {
       signInWithRedirect = authMod.signInWithRedirect;
       getRedirectResult = authMod.getRedirectResult;
       signOut = authMod.signOut;
+      fbCreateUserWithEmailAndPassword = authMod.createUserWithEmailAndPassword;
+      fbSignInWithEmailAndPassword = authMod.signInWithEmailAndPassword;
+      fbUpdateProfile = authMod.updateProfile;
 
       fbCollection = fsMod.collection;
       fbAddDoc = fsMod.addDoc;
@@ -122,8 +143,14 @@ async function initFirebaseSdk() {
     resolveFirebaseInit?.();
   }
 }
-let authMode="none",workspaceSessionToken="",workspaceUser=null;
+let authMode="none",workspaceSessionToken="",workspaceUser=null,staticHostMode=false;
 const wsSnapshotSubs=new Map();
+function staticReadDb(){
+ try{return JSON.parse(localStorage.getItem("sera-static-ws-db")||"{}")}catch{return{}}
+}
+function staticWriteDb(dbObj){
+ try{localStorage.setItem("sera-static-ws-db",JSON.stringify(dbObj))}catch{}
+}
 function workspaceHeaders(extra={}){
  const h={"x-requested-with":"fetch",...extra};
  if(workspaceSessionToken)h.authorization="Bearer "+workspaceSessionToken;
@@ -131,6 +158,19 @@ function workspaceHeaders(extra={}){
 }
 function isWorkspaceMode(){return authMode==="workspace"||(workspaceUser&&!currentUser?.getIdToken)}
 async function fetchWorkspaceDocs(coll,params=""){
+ if(staticHostMode){
+  const dbObj=staticReadDb();
+  const list=Array.isArray(dbObj[coll])?dbObj[coll]:[];
+  const uid=currentUser?.uid||workspaceUser?.uid||"";
+  if(params.includes("mine=1")){
+   return list.filter(d=>coll==="onlineProducts"?d.ownerUid===uid:d.uid===uid);
+  }
+  if(params.includes("district=")){
+   const q=new URLSearchParams(params.replace(/^\?/,"")).get("district")||"";
+   return list.filter(d=>String(d.district||"")===q);
+  }
+  return list;
+ }
  const res=await fetch(`/api/workspace/docs/${encodeURIComponent(coll)}${params}`,{headers:workspaceHeaders()});
  const data=await res.json().catch(()=>({}));
  if(res.status===402&&data.subscriptionRequired&&data.subscription){applySubscriptionState(data.subscription,true)}
@@ -179,6 +219,16 @@ async function getDocs(target){
 async function addDoc(target,data){
  if(!isWorkspaceMode()&&!target?.__wsColl)return fbAddDoc(target,data);
  const coll=target.name;
+ if(staticHostMode){
+  const dbObj=staticReadDb();
+  const id="loc_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);
+  const entry={...data,id};
+  if(!Array.isArray(dbObj[coll]))dbObj[coll]=[];
+  dbObj[coll].unshift(entry);
+  staticWriteDb(dbObj);
+  await notifyWsCollection(coll);
+  return{id,ref:{__wsRef:true,coll,id}};
+ }
  const res=await fetch(`/api/workspace/docs/${encodeURIComponent(coll)}`,{
   method:"POST",headers:workspaceHeaders({"content-type":"application/json"}),body:JSON.stringify(data)
  });
@@ -190,6 +240,14 @@ async function addDoc(target,data){
 }
 async function updateDoc(docRef,data){
  if(!isWorkspaceMode()&&!docRef?.__wsRef)return fbUpdateDoc(docRef,data);
+ if(staticHostMode){
+  const dbObj=staticReadDb();
+  const arr=Array.isArray(dbObj[docRef.coll])?dbObj[docRef.coll]:[];
+  const idx=arr.findIndex(d=>d.id===docRef.id);
+  if(idx>=0){arr[idx]={...arr[idx],...data};staticWriteDb(dbObj);}
+  await notifyWsCollection(docRef.coll);
+  return{ok:true};
+ }
  const res=await fetch(`/api/workspace/docs/${encodeURIComponent(docRef.coll)}/${encodeURIComponent(docRef.id)}`,{
   method:"PATCH",headers:workspaceHeaders({"content-type":"application/json"}),body:JSON.stringify(data)
  });
@@ -201,6 +259,14 @@ async function updateDoc(docRef,data){
 }
 async function deleteDoc(docRef){
  if(!isWorkspaceMode()&&!docRef?.__wsRef)return fbDeleteDoc(docRef);
+ if(staticHostMode){
+  const dbObj=staticReadDb();
+  const arr=Array.isArray(dbObj[docRef.coll])?dbObj[docRef.coll]:[];
+  dbObj[docRef.coll]=arr.filter(d=>d.id!==docRef.id);
+  staticWriteDb(dbObj);
+  await notifyWsCollection(docRef.coll);
+  return{ok:true};
+ }
  const res=await fetch(`/api/workspace/docs/${encodeURIComponent(docRef.coll)}/${encodeURIComponent(docRef.id)}`,{
   method:"DELETE",headers:workspaceHeaders()
  });
@@ -234,6 +300,23 @@ function writeBatch(targetDb){
   delete(docRef){ops.push({op:"delete",coll:docRef.coll,id:docRef.id})},
   async commit(){
    if(!ops.length)return;
+   if(staticHostMode){
+    const dbObj=staticReadDb();
+    const touched=new Set();
+    ops.forEach(op=>{
+     if(!Array.isArray(dbObj[op.coll]))dbObj[op.coll]=[];
+     if(op.op==="delete"){dbObj[op.coll]=dbObj[op.coll].filter(d=>d.id!==op.id)}
+     else if(op.op==="set"){
+      const idx=dbObj[op.coll].findIndex(d=>d.id===op.id);
+      const item={...(op.data||{}),id:op.id};
+      if(idx>=0)dbObj[op.coll][idx]=item;else dbObj[op.coll].unshift(item);
+     }
+     touched.add(op.coll);
+    });
+    staticWriteDb(dbObj);
+    for(const coll of touched)await notifyWsCollection(coll);
+    return;
+   }
    const res=await fetch("/api/workspace/batch",{
     method:"POST",headers:workspaceHeaders({"content-type":"application/json"}),body:JSON.stringify({ops})
    });
@@ -1374,28 +1457,103 @@ $("auth-modal-close-btn")?.addEventListener("click",closeAuthModal);
 $("auth-modal")?.addEventListener("click",e=>{if(e.target===$("auth-modal"))closeAuthModal()});
 $("auth-tab-login")?.addEventListener("click",()=>setAuthTab("login"));
 $("auth-tab-register")?.addEventListener("click",()=>setAuthTab("register"));
+async function staticHashPass(password,salt){
+ if(window.crypto?.subtle){
+  const bytes=new TextEncoder().encode(`${salt}:${password}`);
+  const buf=await window.crypto.subtle.digest("SHA-256",bytes);
+  return[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,"0")).join("");
+ }
+ return btoa(unescape(encodeURIComponent(`${salt}:${password}`)));
+}
+function staticGetAccounts(){
+ try{return JSON.parse(localStorage.getItem("sera-static-ws-users")||"{}")}catch{return{}}
+}
+function staticSaveAccounts(map){
+ try{localStorage.setItem("sera-static-ws-users",JSON.stringify(map))}catch{}
+}
+async function staticFallbackAuth({mode,name,identifier,password}){
+ const id=String(identifier||"").trim().toLowerCase();
+ if(!id||id.length<3)throw new Error("Enter a valid email or mobile number.");
+ if(!password||password.length<6)throw new Error("Password must be at least 6 characters.");
+ if(auth&&id.includes("@")&&fbCreateUserWithEmailAndPassword&&fbSignInWithEmailAndPassword){
+  try{
+   if(mode==="register"){
+    const cred=await fbCreateUserWithEmailAndPassword(auth,id,password);
+    if(name&&fbUpdateProfile){await fbUpdateProfile(cred.user,{displayName:name}).catch(()=>{})}
+    return{firebaseDirect:true,user:cred.user};
+   }
+   const cred=await fbSignInWithEmailAndPassword(auth,id,password);
+   return{firebaseDirect:true,user:cred.user};
+  }catch(fbErr){
+   const code=fbErr?.code||"";
+   if(code!=="auth/operation-not-allowed"&&code!=="auth/unauthorized-domain"){
+    throw fbErr;
+   }
+  }
+ }
+ staticHostMode=true;
+ const accounts=staticGetAccounts();
+ if(mode==="register"){
+  if(accounts[id])throw new Error("An account already exists with this email or mobile. Please sign in.");
+  const salt=Math.random().toString(36).slice(2)+Date.now().toString(36);
+  const hash=await staticHashPass(password,salt);
+  const uid="ws_loc_"+Date.now().toString(36)+"_"+Math.random().toString(36).slice(2,7);
+  accounts[id]={uid,identifier:id,displayName:name||id.split("@")[0]||"User",salt,hash};
+  staticSaveAccounts(accounts);
+  const userObj={uid,email:id,displayName:accounts[id].displayName,workspaceAuth:true,staticLocal:true};
+  try{localStorage.setItem("sera-static-ws-session",JSON.stringify(userObj))}catch{}
+  return{firebaseDirect:false,user:userObj};
+ }
+ const rec=accounts[id];
+ if(!rec)throw new Error("Invalid email/mobile or password.");
+ const hash=await staticHashPass(password,rec.salt);
+ if(hash!==rec.hash)throw new Error("Invalid email/mobile or password.");
+ const userObj={uid:rec.uid,email:id,displayName:rec.displayName,workspaceAuth:true,staticLocal:true};
+ try{localStorage.setItem("sera-static-ws-session",JSON.stringify(userObj))}catch{}
+ return{firebaseDirect:false,user:userObj};
+}
 $("ws-login-form")?.addEventListener("submit",async e=>{
  e.preventDefault();
  setWsAuthError("");
  const btn=$("ws-login-submit");
  if(btn)btn.disabled=true;
  try{
-  const res=await fetch("/api/auth/login",{
-   method:"POST",
-   headers:{"content-type":"application/json","x-requested-with":"fetch"},
-   body:JSON.stringify({identifier:$("ws-login-id")?.value||"",password:$("ws-login-pass")?.value||""})
-  });
-  const data=await res.json().catch(()=>({}));
-  if(!res.ok)throw new Error(data.error||"Login failed");
-  workspaceSessionToken=data.token||"";
-  workspaceUser=data.user;
-  authMode="workspace";
+  const identifier=$("ws-login-id")?.value||"",password=$("ws-login-pass")?.value||"";
+  let res=null,data=null;
+  try{
+   res=await fetch("/api/auth/login",{
+    method:"POST",
+    headers:{"content-type":"application/json","x-requested-with":"fetch"},
+    body:JSON.stringify({identifier,password})
+   });
+   const ct=res.headers.get("content-type")||"";
+   if(ct.includes("application/json"))data=await res.json().catch(()=>null);
+  }catch{}
+  if(res&&res.ok&&data&&data.user){
+   staticHostMode=false;
+   workspaceSessionToken=data.token||"";
+   workspaceUser=data.user;
+   authMode="workspace";
+   e.target.reset();
+   closeAuthModal();
+   handleAuthState(workspaceUser);
+   showToast(t("authWorkspaceWelcome"),"success",2600);
+   return;
+  }
+  if(res&&data&&data.error&&![404,405,501].includes(res.status)){
+   throw new Error(data.error);
+  }
+  const fbRes=await staticFallbackAuth({mode:"login",identifier,password});
   e.target.reset();
   closeAuthModal();
-  handleAuthState(workspaceUser);
+  if(!fbRes.firebaseDirect){
+   workspaceUser=fbRes.user;
+   authMode="workspace";
+   handleAuthState(workspaceUser);
+  }
   showToast(t("authWorkspaceWelcome"),"success",2600);
  }catch(err){
-  setWsAuthError(err.message);
+  setWsAuthError(err?.message||"Login failed");
  }finally{
   if(btn)btn.disabled=false;
  }
@@ -1406,22 +1564,42 @@ $("ws-register-form")?.addEventListener("submit",async e=>{
  const btn=$("ws-reg-submit");
  if(btn)btn.disabled=true;
  try{
-  const res=await fetch("/api/auth/register",{
-   method:"POST",
-   headers:{"content-type":"application/json","x-requested-with":"fetch"},
-   body:JSON.stringify({name:$("ws-reg-name")?.value||"",identifier:$("ws-reg-id")?.value||"",password:$("ws-reg-pass")?.value||""})
-  });
-  const data=await res.json().catch(()=>({}));
-  if(!res.ok)throw new Error(data.error||"Registration failed");
-  workspaceSessionToken=data.token||"";
-  workspaceUser=data.user;
-  authMode="workspace";
+  const name=$("ws-reg-name")?.value||"",identifier=$("ws-reg-id")?.value||"",password=$("ws-reg-pass")?.value||"";
+  let res=null,data=null;
+  try{
+   res=await fetch("/api/auth/register",{
+    method:"POST",
+    headers:{"content-type":"application/json","x-requested-with":"fetch"},
+    body:JSON.stringify({name,identifier,password})
+   });
+   const ct=res.headers.get("content-type")||"";
+   if(ct.includes("application/json"))data=await res.json().catch(()=>null);
+  }catch{}
+  if(res&&res.ok&&data&&data.user){
+   staticHostMode=false;
+   workspaceSessionToken=data.token||"";
+   workspaceUser=data.user;
+   authMode="workspace";
+   e.target.reset();
+   closeAuthModal();
+   handleAuthState(workspaceUser);
+   showToast(t("authWorkspaceWelcome"),"success",2600);
+   return;
+  }
+  if(res&&data&&data.error&&![404,405,501].includes(res.status)){
+   throw new Error(data.error);
+  }
+  const fbRes=await staticFallbackAuth({mode:"register",name,identifier,password});
   e.target.reset();
   closeAuthModal();
-  handleAuthState(workspaceUser);
+  if(!fbRes.firebaseDirect){
+   workspaceUser=fbRes.user;
+   authMode="workspace";
+   handleAuthState(workspaceUser);
+  }
   showToast(t("authWorkspaceWelcome"),"success",2600);
  }catch(err){
-  setWsAuthError(err.message);
+  setWsAuthError(err?.message||"Registration failed");
  }finally{
   if(btn)btn.disabled=false;
  }
@@ -1442,6 +1620,7 @@ logoutBtn.addEventListener("click",async()=>{
  workspaceSessionToken="";
  workspaceUser=null;
  authMode="none";
+ try{localStorage.removeItem("sera-static-ws-session")}catch{}
  try{await fetch("/api/auth/logout",{method:"POST",headers:{"x-requested-with":"fetch"}})}catch{}
  if(auth){try{await signOut(auth)}catch{}}
  handleAuthState(null);
@@ -1492,8 +1671,10 @@ const handleAuthState=user=>{
 async function restoreWorkspaceSession(){
  try{
   const res=await fetch("/api/auth/me");
-  const data=await res.json().catch(()=>null);
+  const ct=res.headers.get("content-type")||"";
+  const data=res.ok&&ct.includes("application/json")?await res.json().catch(()=>null):null;
   if(data&&data.authenticated&&data.user){
+   staticHostMode=false;
    workspaceUser=data.user;
    if(!currentUser||currentUser.workspaceAuth){
     authMode="workspace";
@@ -1501,7 +1682,30 @@ async function restoreWorkspaceSession(){
    }
    return true;
   }
- }catch{}
+  if(!res.ok||!ct.includes("application/json")){
+   staticHostMode=true;
+   const saved=JSON.parse(localStorage.getItem("sera-static-ws-session")||"null");
+   if(saved&&saved.uid){
+    workspaceUser=saved;
+    if(!currentUser||currentUser.workspaceAuth){
+     authMode="workspace";
+     handleAuthState(workspaceUser);
+    }
+    return true;
+   }
+  }
+ }catch{
+  staticHostMode=true;
+  try{
+   const saved=JSON.parse(localStorage.getItem("sera-static-ws-session")||"null");
+   if(saved&&saved.uid){
+    workspaceUser=saved;
+    authMode="workspace";
+    handleAuthState(workspaceUser);
+    return true;
+   }
+  }catch{}
+ }
  return false;
 }
 restoreWorkspaceSession().then(restored=>{if(!restored&&!currentUser)handleAuthState(null)});

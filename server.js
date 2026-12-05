@@ -3,6 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
 const zlib = require("zlib");
+const os = require("os");
 const { GoogleGenAI, Type } = require("@google/genai");
 
 if (typeof process.loadEnvFile === "function" && fs.existsSync(path.join(__dirname, ".env"))) {
@@ -18,7 +19,24 @@ const HOST = "0.0.0.0";
 const MAX_FILE = 50 * 1024 * 1024;
 const TOTAL_QUOTA = 10 * 1024 * 1024 * 1024;
 
-const STORAGE_DIR = path.join(__dirname, ".cloud-storage");
+function resolveStorageDir() {
+  const candidates = [
+    path.join(__dirname, ".cloud-storage"),
+    path.join(os.tmpdir(), "sera-business-hub-storage")
+  ];
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
+      const probe = path.join(dir, `.write-test-${process.pid}`);
+      fs.writeFileSync(probe, "ok");
+      fs.unlinkSync(probe);
+      return dir;
+    } catch {}
+  }
+  return candidates[1];
+}
+
+const STORAGE_DIR = resolveStorageDir();
 const BLOBS_DIR = path.join(STORAGE_DIR, "blobs");
 const META_PATH = path.join(STORAGE_DIR, "metadata.json");
 const ADMIN_STORE_PATH = path.join(STORAGE_DIR, "admin-store.json");
@@ -375,19 +393,21 @@ function getFirebaseConfig() {
   const appletConfigPath = path.join(__dirname, "firebase-applet-config.json");
   if (fs.existsSync(appletConfigPath)) {
     try {
-      return JSON.parse(fs.readFileSync(appletConfigPath, "utf8"));
+      const parsed = JSON.parse(fs.readFileSync(appletConfigPath, "utf8"));
+      if (parsed && parsed.apiKey) return parsed;
     } catch (err) {
       console.warn("Could not read firebase-applet-config.json:", err.message);
     }
   }
   return {
-    apiKey: process.env.FIREBASE_API_KEY || "",
-    authDomain: process.env.FIREBASE_AUTH_DOMAIN || "sera-business-hub.firebaseapp.com",
-    projectId: process.env.FIREBASE_PROJECT_ID || "sera-business-hub",
-    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || "sera-business-hub.firebasestorage.app",
-    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || "323062656725",
-    appId: process.env.FIREBASE_APP_ID || "1:323062656725:web:35a2ae4ed6d4e9f6ed7c5c",
-    measurementId: process.env.FIREBASE_MEASUREMENT_ID || "G-54S5JPSCTP"
+    apiKey: process.env.FIREBASE_API_KEY || "AIzaSyCVj0rHsze4z6hFK6w-xdocbRbytUbKQP8",
+    authDomain: process.env.FIREBASE_AUTH_DOMAIN || "gen-lang-client-0050429980.firebaseapp.com",
+    projectId: process.env.FIREBASE_PROJECT_ID || "gen-lang-client-0050429980",
+    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || "ai-studio-business-d3116d84-5b83-4553-9b41-ce75173d8ffe",
+    storageBucket: process.env.FIREBASE_STORAGE_BUCKET || "gen-lang-client-0050429980.firebasestorage.app",
+    messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || "430392829983",
+    appId: process.env.FIREBASE_APP_ID || "1:430392829983:web:55c08652b088f4f0d18d2a",
+    measurementId: process.env.FIREBASE_MEASUREMENT_ID || ""
   };
 }
 
@@ -2531,6 +2551,14 @@ app.use((req, res, next) => {
 });
 
 app.use(express.static(__dirname));
+
+app.use((err, req, res, _next) => {
+  console.error("Unhandled server error:", err?.message || err);
+  if (req.path.startsWith("/api/")) {
+    return res.status(err?.status || 500).json({ error: err?.message || "Internal server error." });
+  }
+  return res.status(err?.status || 500).send("Server error");
+});
 
 app.listen(PORT, HOST, () => {
   console.log(`Server listening on http://${HOST}:${PORT}`);
